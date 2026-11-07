@@ -6,7 +6,7 @@
 # Update later with: git pull && makepkg -si
 
 pkgname=kate-extras
-pkgver=1.0
+pkgver=1.0.r20.7fcf88e
 pkgrel=1
 pkgdesc="Plugins for Kate: Spotify, Deadlines, Resource Monitor, Jupyter Notebook and TeX & Markdown Preview"
 arch=('x86_64')
