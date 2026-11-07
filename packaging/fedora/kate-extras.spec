@@ -52,6 +52,8 @@ A collection of native plugins for KDE's Kate editor:
 
 %prep
 %autosetup -p1
+# Both licenses are named LICENSE; give the GPL one its own name
+cp -p texmdpreview/LICENSE texmdpreview-LICENSE
 
 %build
 %cmake \
@@ -66,7 +68,7 @@ A collection of native plugins for KDE's Kate editor:
 
 %files
 %license LICENSE
-%license texmdpreview/LICENSE
+%license texmdpreview-LICENSE
 %doc README.md
 %{_libdir}/qt6/plugins/kf6/ktexteditor/katespotifyplugin.so
 %{_libdir}/qt6/plugins/kf6/ktexteditor/katedeadlinesplugin.so
