@@ -3,8 +3,10 @@
 
 #include "texmdplugin.h"
 
+#include <KTextEditor/Application>
 #include <KTextEditor/Cursor>
 #include <KTextEditor/Document>
+#include <KTextEditor/Editor>
 #include <KTextEditor/MainWindow>
 #include <KTextEditor/View>
 
@@ -14,8 +16,11 @@
 #include <KConfigGroup>
 #include <KPluginFactory>
 #include <KPluginMetaData>
+#include <KSharedConfig>
 
 #include <QAction>
+#include <QCheckBox>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
@@ -27,18 +32,24 @@
 #include <QJsonDocument>
 #include <QKeySequence>
 #include <QLabel>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QProcess>
-#include <QPushButton>
 #include <QRegularExpression>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWebEnginePage>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 
 #include <okular/interfaces/viewerinterface.h>
+
+static KConfigGroup texmdConfig()
+{
+    return KConfigGroup(KSharedConfig::openConfig(), QStringLiteral("TeX/MD Preview"));
+}
 
 K_PLUGIN_FACTORY_WITH_JSON(TexMdPluginFactory, "texmdpreview.json", registerPlugin<TexMdPlugin>();)
 
@@ -107,11 +118,48 @@ TexMdView::TexMdView(TexMdPlugin *plugin, KTextEditor::MainWindow *mainWindow)
     bar->setContentsMargins(4, 2, 4, 2);
     m_status = new QLabel;
     m_status->setWordWrap(true);
-    m_compileBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("run-build")), QStringLiteral("Compile"));
-    m_compileBtn->setToolTip(QStringLiteral("The PDF follows the cursor line.\n"
-                                            "Shift+click in the PDF jumps back to the source.\n"
-                                            "Ctrl+Alt+J re-centres the PDF on the cursor line."));
+    const KConfigGroup cfg = texmdConfig();
+    m_live = cfg.readEntry("LivePreview", true);
+    m_buildOnSave = cfg.readEntry("BuildOnSave", false);
+
+    m_liveCheck = new QCheckBox(QStringLiteral("Live"));
+    m_liveCheck->setChecked(m_live);
+    m_liveCheck->setToolTip(QStringLiteral("Live preview: rebuild the preview as you type, without saving.\n"
+                                           "It builds in a cache folder, so your project folder is not touched.\n"
+                                           "Untick to show the PDF made by Compile instead.\n\n"
+                                           "The PDF follows the cursor line.\n"
+                                           "Shift+click in the PDF jumps back to the source.\n"
+                                           "Ctrl+Alt+J re-centres the PDF on the cursor line."));
+    connect(m_liveCheck, &QCheckBox::toggled, this, &TexMdView::setLive);
+
+    m_compileBtn = new QToolButton;
+    m_compileBtn->setIcon(QIcon::fromTheme(QStringLiteral("run-build")));
+    m_compileBtn->setText(QStringLiteral("Compile"));
+    m_compileBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_compileBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    m_compileBtn->setToolTip(QStringLiteral("Save the project's files and build the PDF next to the root .tex file"));
+    auto *menu = new QMenu(m_compileBtn);
+    m_buildOnSaveAction = menu->addAction(QStringLiteral("Compile on Save"));
+    m_buildOnSaveAction->setCheckable(true);
+    m_buildOnSaveAction->setChecked(m_buildOnSave);
+    connect(m_buildOnSaveAction, &QAction::toggled, this, [this](bool on) {
+        m_buildOnSave = on;
+        KConfigGroup g = texmdConfig();
+        g.writeEntry("BuildOnSave", on);
+        g.sync();
+    });
+    menu->addAction(QIcon::fromTheme(QStringLiteral("document-open")), QStringLiteral("Open Compiled PDF Externally"), this, [this] {
+        const QString root = rootTexFile();
+        const QString pdf = root.isEmpty() ? QString() : pdfForRoot(root);
+        if (QFileInfo::exists(pdf))
+            QDesktopServices::openUrl(QUrl::fromLocalFile(pdf));
+        else
+            m_status->setText(QStringLiteral("No compiled PDF yet. Click <b>Compile</b> first."));
+    });
+    m_compileBtn->setMenu(menu);
+
     bar->addWidget(m_status, 1);
+    bar->addWidget(m_liveCheck);
     bar->addWidget(m_compileBtn);
     tl->addLayout(bar);
     m_log = new QPlainTextEdit;
@@ -123,18 +171,13 @@ TexMdView::TexMdView(TexMdPlugin *plugin, KTextEditor::MainWindow *mainWindow)
     m_pdfHolder = new QWidget;
     auto *pl = new QVBoxLayout(m_pdfHolder);
     pl->setContentsMargins(0, 0, 0, 0);
-    m_pdfPlaceholder = new QLabel(QStringLiteral("No PDF yet. Save the file (Ctrl+S) to compile."));
+    m_pdfPlaceholder = new QLabel(QStringLiteral("No PDF yet."));
     m_pdfPlaceholder->setAlignment(Qt::AlignCenter);
     m_pdfPlaceholder->setWordWrap(true);
     pl->addWidget(m_pdfPlaceholder);
     tl->addWidget(m_pdfHolder, 1);
     m_stack->addWidget(m_texPage);
-    connect(m_compileBtn, &QPushButton::clicked, this, [this] {
-        if (m_doc && m_doc->isModified())
-            m_doc->documentSave(); // save triggers compile
-        else
-            compile();
-    });
+    connect(m_compileBtn, &QToolButton::clicked, this, &TexMdView::buildClicked);
 
     // cursor-follow: sync shortly after the cursor settles on a new line
     m_followTimer.setSingleShot(true);
@@ -158,16 +201,31 @@ TexMdView::TexMdView(TexMdPlugin *plugin, KTextEditor::MainWindow *mainWindow)
     });
     m_mw->window()->addAction(m_syncAction);
 
-    // --- latex process ---
+    // --- latex processes: full build and live preview ---
+    const auto latexmkMissing = [this] {
+        m_status->setText(QStringLiteral("<b style='color:#d33'>latexmk not found.</b> Install it (Fedora: texlive-latexmk)."));
+    };
     m_proc = new QProcess(this);
     m_proc->setProcessChannelMode(QProcess::MergedChannels);
     connect(m_proc, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) { onCompileFinished(code); });
-    connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+    connect(m_proc, &QProcess::errorOccurred, this, [this, latexmkMissing](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
-            m_status->setText(QStringLiteral("<b style='color:#d33'>latexmk not found.</b> Install it (Fedora: texlive-latexmk)."));
+            latexmkMissing();
             m_recompileQueued = false;
         }
     });
+    m_liveProc = new QProcess(this);
+    m_liveProc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(m_liveProc, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) { onLiveFinished(code); });
+    connect(m_liveProc, &QProcess::errorOccurred, this, [this, latexmkMissing](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            latexmkMissing();
+            m_liveQueued = false;
+        }
+    });
+    m_liveTimer.setSingleShot(true);
+    m_liveTimer.setInterval(std::clamp(cfg.readEntry("LivePreviewDelay", 1000), 200, 10000));
+    connect(&m_liveTimer, &QTimer::timeout, this, &TexMdView::liveBuild);
 
     // --- markdown debounce ---
     m_mdTimer.setSingleShot(true);
@@ -180,9 +238,11 @@ TexMdView::TexMdView(TexMdPlugin *plugin, KTextEditor::MainWindow *mainWindow)
 
 TexMdView::~TexMdView()
 {
-    if (m_proc && m_proc->state() != QProcess::NotRunning) {
-        m_proc->kill();
-        m_proc->waitForFinished(1000);
+    for (QProcess *p : {m_proc, m_liveProc}) {
+        if (p && p->state() != QProcess::NotRunning) {
+            p->kill();
+            p->waitForFinished(1000);
+        }
     }
     m_viewer = nullptr;
     delete m_part.data();
@@ -225,9 +285,11 @@ void TexMdView::onViewChanged(KTextEditor::View *view)
         m_docConns << connect(m_doc, &KTextEditor::Document::textChanged, this, [this] {
             if (m_kind == Kind::Markdown)
                 m_mdTimer.start();
+            else if (m_kind == Kind::Tex && m_live)
+                m_liveTimer.start();
         });
         m_docConns << connect(m_doc, &KTextEditor::Document::documentSavedOrUploaded, this, [this] {
-            if (m_kind == Kind::Tex)
+            if (m_kind == Kind::Tex && m_buildOnSave && !m_savingForBuild)
                 compile();
         });
         m_docConns << connect(m_doc, &KTextEditor::Document::documentUrlChanged, this, refresh);
@@ -263,23 +325,10 @@ void TexMdView::onViewChanged(KTextEditor::View *view)
         pushMarkdown();
         break;
 
-    case Kind::Tex: {
+    case Kind::Tex:
         m_stack->setCurrentWidget(m_texPage);
-        if (m_proc->state() != QProcess::NotRunning)
-            break; // status already says "Compiling"
-        m_log->hide();
-        const QString root = rootTexFile();
-        if (root.isEmpty()) {
-            m_status->setText(QStringLiteral("Save the file to compile."));
-            break;
-        }
-        const QFileInfo fi(root);
-        const QString pdf = pdfForRoot(root);
-        m_status->setText(QStringLiteral("Root: <b>%1</b> — saving recompiles.").arg(fi.fileName().toHtmlEscaped()));
-        if (QFileInfo::exists(pdf))
-            showPdf(pdf);
+        updateTexPage();
         break;
-    }
 
     case Kind::None:
         m_stack->setCurrentWidget(m_infoPage);
@@ -366,8 +415,91 @@ QString TexMdView::rootTexFile() const
     const QFileInfo self(m_doc->url().toLocalFile());
     const QString root = magicComment(QStringLiteral("root")); // % !TEX root = main.tex
     if (!root.isEmpty())
-        return QFileInfo(self.dir(), root).absoluteFilePath();
+        return QDir::cleanPath(QFileInfo(self.dir(), root).absoluteFilePath());
     return self.absoluteFilePath();
+}
+
+QString TexMdView::engineArg() const
+{
+    // % !TEX program = xelatex | lualatex   (default pdflatex)
+    const QString prog = magicComment(QStringLiteral("program")).toLower();
+    if (prog.contains(QLatin1String("xelatex")))
+        return QStringLiteral("-pdfxe");
+    if (prog.contains(QLatin1String("lualatex")))
+        return QStringLiteral("-pdflua");
+    return QStringLiteral("-pdf");
+}
+
+void TexMdView::setTexIdleStatus()
+{
+    if (m_proc->state() != QProcess::NotRunning || m_liveProc->state() != QProcess::NotRunning)
+        return; // a build is running and owns the status line
+    const QString root = rootTexFile();
+    if (root.isEmpty()) {
+        m_status->setText(QStringLiteral("Save the file once to start the preview."));
+        return;
+    }
+    const QString name = QFileInfo(root).fileName().toHtmlEscaped();
+    if (m_live)
+        m_status->setText(QStringLiteral("Live preview of <b>%1</b>").arg(name));
+    else
+        m_status->setText(QStringLiteral("Root: <b>%1</b> — Compile builds the PDF.").arg(name));
+}
+
+void TexMdView::updateTexPage()
+{
+    m_log->hide();
+    setTexIdleStatus();
+    const QString root = rootTexFile();
+    if (root.isEmpty())
+        return;
+    const QString pdf = previewPdfForRoot(root);
+    if (QFileInfo::exists(pdf))
+        showPdf(pdf);
+    else if (m_part && !m_part->url().isEmpty() && m_part->url() != QUrl::fromLocalFile(pdf))
+        m_part->closeUrl(); // don't leave another document's PDF on screen
+    if (m_live)
+        liveBuild(); // cheap when nothing changed: latexmk checks file hashes
+}
+
+void TexMdView::setLive(bool on)
+{
+    m_live = on;
+    KConfigGroup g = texmdConfig();
+    g.writeEntry("LivePreview", on);
+    g.sync();
+    if (!on) {
+        m_liveTimer.stop();
+        m_liveQueued = false;
+    }
+    if (m_kind == Kind::Tex)
+        updateTexPage();
+}
+
+// --- full build --------------------------------------------------------------
+
+void TexMdView::buildClicked()
+{
+    const QString root = rootTexFile();
+    if (root.isEmpty()) {
+        if (m_doc)
+            m_doc->documentSave(); // untitled: Save As first
+        return;
+    }
+    // save every modified document of this project, like Kile's QuickBuild
+    const QDir srcDir = QFileInfo(root).absoluteDir();
+    m_savingForBuild = true;
+    const auto docs = KTextEditor::Editor::instance()->application()->documents();
+    for (KTextEditor::Document *d : docs) {
+        if (!d->isModified() || !d->url().isLocalFile())
+            continue;
+        const QString rel = srcDir.relativeFilePath(d->url().toLocalFile());
+        if (rel == QLatin1String("..") || rel.startsWith(QLatin1String("../")))
+            continue;
+        d->documentSave();
+    }
+    m_savingForBuild = false;
+    compile();
 }
 
 void TexMdView::compile()
@@ -389,21 +521,37 @@ void TexMdView::compile()
         return;
     }
 
-    // % !TEX program = xelatex | lualatex   (default pdflatex)
-    const QString prog = magicComment(QStringLiteral("program")).toLower();
-    QString engine = QStringLiteral("-pdf");
-    if (prog.contains(QLatin1String("xelatex")))
-        engine = QStringLiteral("-pdfxe");
-    else if (prog.contains(QLatin1String("lualatex")))
-        engine = QStringLiteral("-pdflua");
-
     m_runningRoot = root;
     m_recompileQueued = false;
     m_status->setText(QStringLiteral("Compiling <b>%1</b>…").arg(fi.fileName().toHtmlEscaped()));
     m_proc->setWorkingDirectory(fi.absolutePath());
     m_proc->start(QStringLiteral("latexmk"),
-                  {engine, QStringLiteral("-interaction=nonstopmode"), QStringLiteral("-synctex=1"),
+                  {engineArg(), QStringLiteral("-interaction=nonstopmode"), QStringLiteral("-synctex=1"),
                    QStringLiteral("-file-line-error"), fi.fileName()});
+}
+
+void TexMdView::showErrors(const QString &output, const QString &root, bool live)
+{
+    // pull out "file.tex:12: message" and "! message" lines
+    QString out = output;
+    if (live)
+        out.replace(liveDirFor(root) + QStringLiteral("/src/"), QString());
+    out.replace(QFileInfo(root).absolutePath() + QLatin1Char('/'), QString());
+    QStringList errs;
+    static const QRegularExpression fileLine(QStringLiteral("^\\S+\\.tex:\\d+: .*$"));
+    const QStringList lines = out.split(QLatin1Char('\n'));
+    for (const QString &l : lines) {
+        if (fileLine.match(l).hasMatch() || l.startsWith(QLatin1String("! "))) {
+            if (!errs.contains(l))
+                errs << l;
+        }
+        if (errs.size() >= 30)
+            break;
+    }
+    if (errs.isEmpty())
+        errs = lines.mid(std::max(0, int(lines.size()) - 20));
+    m_log->setPlainText(errs.join(QLatin1Char('\n')));
+    m_log->show();
 }
 
 void TexMdView::onCompileFinished(int exitCode)
@@ -411,31 +559,18 @@ void TexMdView::onCompileFinished(int exitCode)
     const QString out = QString::fromLocal8Bit(m_proc->readAll());
     const QFileInfo fi(m_runningRoot);
     const QString pdf = pdfForRoot(m_runningRoot);
+    const QString pdfName = QFileInfo(pdf).fileName().toHtmlEscaped();
 
     if (exitCode == 0) {
-        m_status->setText(QStringLiteral("<span style='color:#2a2'>✓</span> Compiled <b>%1</b>").arg(fi.fileName().toHtmlEscaped()));
+        m_status->setText(QStringLiteral("<span style='color:#2a2'>✓</span> Compiled <b>%1</b>").arg(pdfName));
         m_log->hide();
     } else {
-        // pull out "file.tex:12: message" and "! message" lines
-        QStringList errs;
-        static const QRegularExpression fileLine(QStringLiteral("^\\S+\\.tex:\\d+: .*$"));
-        const QStringList lines = out.split(QLatin1Char('\n'));
-        for (const QString &l : lines) {
-            if (fileLine.match(l).hasMatch() || l.startsWith(QLatin1String("! "))) {
-                if (!errs.contains(l))
-                    errs << l;
-            }
-            if (errs.size() >= 30)
-                break;
-        }
-        if (errs.isEmpty())
-            errs = lines.mid(std::max(0, int(lines.size()) - 20));
-        m_status->setText(QStringLiteral("<b style='color:#d33'>✗ Errors</b> in %1").arg(fi.fileName().toHtmlEscaped()));
-        m_log->setPlainText(errs.join(QLatin1Char('\n')));
-        m_log->show();
+        m_status->setText(QStringLiteral("<b style='color:#d33'>✗ Compile failed</b> for %1").arg(fi.fileName().toHtmlEscaped()));
+        showErrors(out, m_runningRoot, false);
     }
 
-    if (m_kind == Kind::Tex && QFileInfo::exists(pdf) && rootTexFile() == m_runningRoot) {
+    // in live mode the panel keeps showing the live preview
+    if (!m_live && m_kind == Kind::Tex && QFileInfo::exists(pdf) && rootTexFile() == m_runningRoot) {
         showPdf(pdf, true); // explicit reload: new PDF + new .synctex.gz
         if (exitCode == 0) {
             m_lastSyncedLine = -1;
@@ -445,6 +580,147 @@ void TexMdView::onCompileFinished(int exitCode)
 
     if (m_recompileQueued)
         compile();
+}
+
+// --- live preview ------------------------------------------------------------
+//
+// Like Kile's live preview: the open buffers (saved or not) are written to
+// ~/.cache/texmdpreview/live/<hash>/src, and latexmk builds into .../out with
+// TEXINPUTS = src : project dir : defaults. So \input{chap1} picks the unsaved
+// buffer when chap1.tex is open, and the file on disk otherwise; images and
+// .bib files come from the project dir (the working directory). The project
+// folder itself is never written to.
+
+QString TexMdView::liveDirFor(const QString &root) const
+{
+    const QByteArray h = QCryptographicHash::hash(root.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/texmdpreview/live/")
+        + QString::fromLatin1(h);
+}
+
+QString TexMdView::livePdfForRoot(const QString &root) const
+{
+    return liveDirFor(root) + QStringLiteral("/out/") + QFileInfo(root).completeBaseName() + QStringLiteral(".pdf");
+}
+
+QString TexMdView::previewPdfForRoot(const QString &root) const
+{
+    return m_live ? livePdfForRoot(root) : pdfForRoot(root);
+}
+
+QString TexMdView::toLivePath(const QString &root, const QString &realPath) const
+{
+    const QString rel = QFileInfo(root).absoluteDir().relativeFilePath(realPath);
+    if (rel == QLatin1String("..") || rel.startsWith(QLatin1String("../")) || QDir::isAbsolutePath(rel))
+        return realPath;
+    const QString overlay = liveDirFor(root) + QStringLiteral("/src/") + rel;
+    return QFileInfo::exists(overlay) ? overlay : realPath;
+}
+
+QString TexMdView::fromLivePath(const QString &root, const QString &path) const
+{
+    const QString prefix = liveDirFor(root) + QStringLiteral("/src/");
+    if (!path.startsWith(prefix))
+        return path;
+    return QFileInfo(root).absolutePath() + QLatin1Char('/') + path.mid(prefix.size());
+}
+
+void TexMdView::liveBuild()
+{
+    if (m_kind != Kind::Tex || !m_live)
+        return;
+    if (m_liveProc->state() != QProcess::NotRunning) {
+        m_liveQueued = true;
+        return;
+    }
+    const QString root = rootTexFile();
+    if (root.isEmpty()) {
+        m_status->setText(QStringLiteral("Save the file once to start the preview."));
+        return;
+    }
+    const QFileInfo rfi(root);
+    const QDir srcDir = rfi.absoluteDir();
+    const QString base = liveDirFor(root);
+    const QString overlayDir = base + QStringLiteral("/src");
+
+    // fresh overlay each time, so closed/reverted documents don't linger
+    QDir(overlayDir).removeRecursively();
+    if (!QDir().mkpath(overlayDir) || !QDir().mkpath(base + QStringLiteral("/out"))) {
+        m_status->setText(QStringLiteral("<b style='color:#d33'>Cannot create</b> %1").arg(base.toHtmlEscaped()));
+        return;
+    }
+
+    static const QStringList texSuffixes = {QStringLiteral("tex"), QStringLiteral("ltx"), QStringLiteral("sty"),
+                                            QStringLiteral("cls"), QStringLiteral("def"), QStringLiteral("cfg"),
+                                            QStringLiteral("tikz"), QStringLiteral("pgf")};
+    bool rootWritten = false;
+    const auto docs = KTextEditor::Editor::instance()->application()->documents();
+    for (KTextEditor::Document *d : docs) {
+        if (!d->url().isLocalFile())
+            continue;
+        const QFileInfo dfi(d->url().toLocalFile());
+        if (!texSuffixes.contains(dfi.suffix().toLower()))
+            continue;
+        const QString rel = srcDir.relativeFilePath(dfi.absoluteFilePath());
+        if (rel == QLatin1String("..") || rel.startsWith(QLatin1String("../")) || QDir::isAbsolutePath(rel))
+            continue;
+        const QString dest = overlayDir + QLatin1Char('/') + rel;
+        QDir().mkpath(QFileInfo(dest).absolutePath());
+        QFile f(dest);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(d->text().toUtf8());
+        if (dfi.absoluteFilePath() == rfi.absoluteFilePath())
+            rootWritten = true;
+    }
+    if (!rootWritten && !QFile::copy(root, overlayDir + QLatin1Char('/') + rfi.fileName())) {
+        m_status->setText(QStringLiteral("<b style='color:#d33'>Root file not found:</b> %1").arg(root.toHtmlEscaped()));
+        return;
+    }
+
+    // overlay first, then the project dir; the trailing ':' keeps TeX's defaults
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("TEXINPUTS"),
+               overlayDir + QLatin1Char(':') + srcDir.absolutePath() + QLatin1Char(':') + env.value(QStringLiteral("TEXINPUTS")));
+    m_liveProc->setProcessEnvironment(env);
+
+    m_liveRoot = root;
+    m_liveQueued = false;
+    if (m_proc->state() == QProcess::NotRunning)
+        m_status->setText(QStringLiteral("Updating preview of <b>%1</b>…").arg(rfi.fileName().toHtmlEscaped()));
+    m_liveProc->setWorkingDirectory(srcDir.absolutePath()); // images, .bib, latexmkrc
+    m_liveProc->start(QStringLiteral("latexmk"),
+                      {engineArg(), QStringLiteral("-interaction=nonstopmode"), QStringLiteral("-synctex=1"),
+                       QStringLiteral("-file-line-error"), QStringLiteral("-outdir=") + base + QStringLiteral("/out"),
+                       overlayDir + QLatin1Char('/') + rfi.fileName()});
+}
+
+void TexMdView::onLiveFinished(int exitCode)
+{
+    const QString out = QString::fromLocal8Bit(m_liveProc->readAll());
+    const QString root = m_liveRoot;
+
+    if (m_live && m_kind == Kind::Tex && rootTexFile() == root) {
+        const QString name = QFileInfo(root).fileName().toHtmlEscaped();
+        if (m_proc->state() == QProcess::NotRunning) {
+            if (exitCode == 0) {
+                m_status->setText(QStringLiteral("Live preview of <b>%1</b>").arg(name));
+                m_log->hide();
+            } else {
+                m_status->setText(QStringLiteral("<b style='color:#d33'>✗ Errors</b> in %1 (live preview)").arg(name));
+            }
+        }
+        if (exitCode != 0)
+            showErrors(out, root, true);
+        const QString pdf = livePdfForRoot(root);
+        if (QFileInfo::exists(pdf)) {
+            showPdf(pdf, true);
+            m_lastSyncedLine = -1;
+            forwardSearch();
+        }
+    }
+
+    if (m_liveQueued)
+        liveBuild();
 }
 
 bool TexMdView::ensurePart()
@@ -535,7 +811,8 @@ void TexMdView::forwardSearch()
     if (!view || view->document() != m_doc)
         return;
     // only if the PDF on screen belongs to this document's root
-    const QString pdf = pdfForRoot(rootTexFile());
+    const QString root = rootTexFile();
+    const QString pdf = previewPdfForRoot(root);
     if (m_part->url() != QUrl::fromLocalFile(pdf)) {
         if (!QFileInfo::exists(pdf))
             return;
@@ -543,13 +820,18 @@ void TexMdView::forwardSearch()
     }
     const KTextEditor::Cursor c = view->cursorPosition();
     m_lastSyncedLine = c.line();
-    m_viewer->showSourceLocation(m_doc->url().toLocalFile(), c.line(), c.column(), true); // 0-based
+    // the live PDF's SyncTeX data names the overlay copies, not the real files
+    const QString src = m_live ? toLivePath(root, m_doc->url().toLocalFile()) : m_doc->url().toLocalFile();
+    m_viewer->showSourceLocation(src, c.line(), c.column(), true); // 0-based
 }
 
 void TexMdView::onSourceReference(const QString &absFileName, int line, int column)
 {
-    // SyncTeX lines are 1-based, KTextEditor cursors 0-based
-    KTextEditor::View *v = m_mw->openUrl(QUrl::fromLocalFile(absFileName));
+    // SyncTeX lines are 1-based, KTextEditor cursors 0-based.
+    // Live-preview PDFs point into the cache overlay: map back to the project.
+    const QString root = rootTexFile();
+    const QString file = root.isEmpty() ? absFileName : fromLivePath(root, absFileName);
+    KTextEditor::View *v = m_mw->openUrl(QUrl::fromLocalFile(QDir::cleanPath(file)));
     if (!v)
         return;
     m_mw->activateView(v->document());

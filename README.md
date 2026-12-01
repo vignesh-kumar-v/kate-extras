@@ -59,7 +59,7 @@ Cells run on a Jupyter kernel, started from the nearest `venv`, `.venv` or `env`
 A side panel that previews both Markdown and LaTeX.
 
 - **`.md`**: live preview as you type, with math rendered by KaTeX (works offline)
-- **`.tex`**: compiles with `latexmk` on save and shows the PDF in an embedded Okular view, with errors listed above it
+- **`.tex`**: live PDF preview as you type (no saving needed, nothing written to your project folder), and a separate **Compile** button that builds the real PDF with `latexmk`
 - **SyncTeX both ways**: the PDF follows your cursor, and Shift+click in the PDF jumps back to the source line
 - The Markdown preview also follows your cursor line
 

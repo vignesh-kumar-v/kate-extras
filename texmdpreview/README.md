@@ -3,7 +3,7 @@
 A side panel for the [Kate](https://kate-editor.org) editor that previews both Markdown and LaTeX:
 
 - **`.md`**: live preview as you type, with math rendered by KaTeX (works offline)
-- **`.tex`**: compiles with `latexmk` on save and shows the PDF in an embedded Okular view, with errors listed above it
+- **`.tex`**: live PDF preview as you type (no saving needed), plus a separate **Compile** button that builds the real PDF with `latexmk`. The PDF is shown in an embedded Okular view, with errors listed above it
 - **SyncTeX both ways**: the PDF follows your cursor, and Shift+click in the PDF jumps back to the source line
 - **Markdown cursor sync**: the preview follows your cursor line
 
@@ -61,7 +61,16 @@ Lines KaTeX can't use (such as `\usepackage`) are skipped. Restart Kate after ed
 
 ### LaTeX
 
-Saving a `.tex` file compiles it. For multi-file projects, put these magic comments at the top of each sub-file:
+The toolbar above the PDF has two controls:
+
+- **Live** (on by default): about a second after you stop typing, the preview is rebuilt from your open documents, *including unsaved changes*. This works like Kile's live preview. The build happens in `~/.cache/texmdpreview/live/`, so no `.aux`, `.log` or `.pdf` files appear in your project folder. Open `.tex`/`.sty`/`.cls` files in the project use what's in the editor, and every other file (sub-files that aren't open, images, `.bib`) is read from disk.
+- **Compile**: saves the project's modified files and builds the real PDF next to the root `.tex` file. While **Live** is on, the panel keeps showing the live preview. Untick **Live** to see the compiled PDF instead. The arrow next to the button has **Compile on Save** (off by default) and **Open Compiled PDF Externally**.
+
+The live delay can be changed with `LivePreviewDelay=<ms>` under `[TeX/MD Preview]` in `~/.config/katerc`.
+
+Files pulled in with an explicit `./` (for example `\input{./chapter}`) bypass TeX's search path, so their unsaved edits only show up in the live preview after you save.
+
+For multi-file projects, put these magic comments at the top of each sub-file:
 
 ```
 % !TEX root = ../main.tex
