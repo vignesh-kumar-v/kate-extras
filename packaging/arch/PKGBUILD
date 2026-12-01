@@ -8,7 +8,7 @@
 pkgname=kate-extras
 pkgver=1.0.r20.7fcf88e
 pkgrel=1
-pkgdesc="Plugins for Kate: Spotify, Deadlines, Resource Monitor, Jupyter Notebook and TeX & Markdown Preview"
+pkgdesc="Plugins for Kate: Spotify, Deadlines, Resource Monitor, Jupyter Notebook, TeX & Markdown Preview and Overleaf"
 arch=('x86_64')
 url="https://github.com/vignesh-kumar-v/kate-extras"
 license=('MIT' 'GPL-3.0-or-later')
@@ -18,7 +18,9 @@ makedepends=('cmake' 'extra-cmake-modules' 'git')
 optdepends=('spotify: the player the Spotify panel controls'
             'python-ipykernel: run cells in Jupyter notebooks'
             'texlive-binextra: latexmk, needed to compile .tex files'
-            'texlive-basic: pdflatex')
+            'texlive-basic: pdflatex'
+            'git: Overleaf Git sync'
+            'ksshaskpass: asks for the Overleaf Git token (saved in ~/.git-credentials)')
 provides=('texmdpreview')
 conflicts=('texmdpreview')
 

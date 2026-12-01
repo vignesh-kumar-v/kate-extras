@@ -65,6 +65,16 @@ A side panel that previews both Markdown and LaTeX.
 
 It has extra build dependencies (Qt WebEngine, KParts, KConfig and Okular), and the configure step downloads KaTeX and markdown-it from the npm registry once. See [texmdpreview/README.md](texmdpreview/README.md) for usage, shared math macros and offline builds.
 
+### Overleaf
+Clone Overleaf projects and keep them in sync with your co-authors, through Overleaf's official Git integration (Overleaf Premium; many university licences include it).
+
+- **Clone Project…**: paste the project's link from your browser's address bar, or its ID. The project is cloned into `~/Overleaf/<project>` and its main `.tex` file opens, ready for the TeX preview and `latexmk`.
+- **Sync** saves your files, commits them, pulls your co-authors' changes and pushes yours. Changes to different parts of a file merge automatically. A real conflict opens the affected files so you can fix the marked sections, then **Continue** (or **Abort** to go back to your version).
+- LaTeX build output (`.aux`, `.log`, `main.pdf`, …) is never committed, so the shared project stays clean.
+- **Open in Overleaf** opens the project in your web browser, for example to compile it there or check its history.
+
+Kate never signs in to Overleaf. When git asks for a password, paste a Git token from Overleaf → Account Settings → Git Integration (panel menu → **Create a Git Token…** opens that page in your browser). It is asked for once (by `ksshaskpass` on Plasma), then saved in `~/.git-credentials` with git's standard `store` helper, readable only by you, like an SSH key. Only `git.overleaf.com` logins are saved there; **Forget Saved Git Token** in the panel menu removes it. **Sync** also works for any other Git repository open in Kate, for example a GitHub repo linked to Overleaf. A self-hosted Overleaf Server Pro can be set in the panel menu → **Settings…**.
+
 ## Requirements
 
 - Kate built on KDE Frameworks 6 (Kate 24.02 or newer)
@@ -96,6 +106,16 @@ TeX & Markdown Preview needs a C++20 compiler and these packages as well. Compil
 
 If you don't need it, configure with `-DBUILD_TEXMDPREVIEW=OFF`.
 
+Overleaf needs KConfig to build, and `git` at run time (plus `ksshaskpass` on Plasma to ask for the Git token):
+
+| Distribution | Install command |
+|---|---|
+| Arch Linux | `sudo pacman -S --needed kconfig git ksshaskpass` |
+| Debian / Ubuntu | `sudo apt install libkf6config-dev git ksshaskpass` |
+| Fedora | `sudo dnf install kf6-kconfig-devel git ksshaskpass` |
+
+If you don't need it, configure with `-DBUILD_OVERLEAF=OFF`.
+
 ## Build and install
 
 ```sh
@@ -106,11 +126,11 @@ cmake --build build -j"$(nproc)"
 sudo cmake --install build
 ```
 
-To build only some of the plugins, switch the others off when configuring, for example `-DBUILD_SPOTIFY=OFF`. The options are `BUILD_SPOTIFY`, `BUILD_DEADLINES`, `BUILD_RESMON`, `BUILD_NOTEBOOK` and `BUILD_TEXMDPREVIEW`.
+To build only some of the plugins, switch the others off when configuring, for example `-DBUILD_SPOTIFY=OFF`. The options are `BUILD_SPOTIFY`, `BUILD_DEADLINES`, `BUILD_RESMON`, `BUILD_NOTEBOOK`, `BUILD_TEXMDPREVIEW` and `BUILD_OVERLEAF`.
 
 ## Install as a package (Arch Linux, Fedora)
 
-Instead of `sudo cmake --install`, you can build a package that your package manager tracks, updates and removes cleanly. Both packages contain all five plugins.
+Instead of `sudo cmake --install`, you can build a package that your package manager tracks, updates and removes cleanly. Both packages contain all six plugins.
 
 **Arch Linux:**
 
@@ -140,11 +160,11 @@ If you installed with `sudo cmake --install` before, remove those files first (s
 
 1. Restart Kate.
 2. Open **Settings → Configure Kate… → Plugins**. On macOS it is **Kate → Preferences…** (⌘,) in the menu bar instead.
-3. Tick **Spotify**, **Deadlines**, **Resource Monitor**, **Jupyter Notebook** and/or **TeX & Markdown Preview**, then click **OK**.
+3. Tick **Spotify**, **Deadlines**, **Resource Monitor**, **Jupyter Notebook**, **TeX & Markdown Preview** and/or **Overleaf**, then click **OK**.
 
 Kate remembers enabled plugins per session, so if you use several sessions, tick them in each one.
 
-Spotify, Deadlines and TeX/MD Preview appear as tabs on the right sidebar, and the resource meter appears at the right end of the menu bar.
+Spotify, Deadlines and TeX/MD Preview appear as tabs on the right sidebar, Overleaf on the left sidebar, and the resource meter appears at the right end of the menu bar.
 
 ## macOS
 
@@ -170,15 +190,16 @@ A Kate update replaces `kate.app`, which removes the plugins and restores KDE's 
 
 `macos/install.sh --uninstall` removes the plugins again. To get KDE's original signature back, reinstall Kate.
 
-TeX & Markdown Preview is not built on macOS, because Kate's macOS bundle does not include Okular.
+TeX & Markdown Preview is not built on macOS, because Kate's macOS bundle does not include Okular. Overleaf is not built there either (untested on macOS).
 
 ## Uninstall
 
 On macOS, see [above](#macos). On Linux:
 
 ```sh
-sudo rm /usr/lib/qt6/plugins/kf6/ktexteditor/{katespotifyplugin,katedeadlinesplugin,kateresmonplugin,katenotebookplugin,texmdpreview}.so
+sudo rm /usr/lib/qt6/plugins/kf6/ktexteditor/{katespotifyplugin,katedeadlinesplugin,kateresmonplugin,katenotebookplugin,texmdpreview,kateoverleafplugin}.so
 sudo rm -r /usr/share/texmdpreview
+sudo rm /usr/share/icons/hicolor/scalable/apps/kate-overleaf.svg
 ```
 
 Some distributions use a different plugin path, such as `/usr/lib/x86_64-linux-gnu/qt6/plugins/...` on Debian and Ubuntu. `sudo xargs rm < build/install_manifest.txt` removes exactly what was installed.

@@ -1,0 +1,6 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/kateoverleaf">
+        <file alias="overleaf.svg">icons/overleaf.svg</file>
+    </qresource>
+</RCC>

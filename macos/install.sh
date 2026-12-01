@@ -52,6 +52,7 @@ cmake -S "$REPO" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$SDK/prefix" \
     -DBUILD_TEXMDPREVIEW=OFF \
+    -DBUILD_OVERLEAF=OFF \
     -DAPPLE_SUPPRESS_X11_WARNING=ON >/dev/null
 cmake --build "$BUILD"
 

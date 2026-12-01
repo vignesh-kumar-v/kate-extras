@@ -1,0 +1,11 @@
+{
+    "KPlugin": {
+        "Description": "Clone Overleaf projects and sync them with your co-authors through Overleaf's Git integration",
+        "Name": "Overleaf",
+        "Icon": "kate-overleaf",
+        "Authors": [ { "Name": "Madhesh" } ],
+        "License": "MIT",
+        "Version": "1.0",
+        "ServiceTypes": [ "KTextEditor/Plugin" ]
+    }
+}

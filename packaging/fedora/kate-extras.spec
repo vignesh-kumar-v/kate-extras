@@ -36,6 +36,8 @@ Requires:       kate
 Requires:       okular
 Recommends:     python3-ipykernel
 Recommends:     /usr/bin/latexmk
+Recommends:     git
+Recommends:     ksshaskpass
 
 Provides:       bundled(js-katex) = %{katex_version}
 Provides:       bundled(js-markdown-it) = %{mdit_version}
@@ -49,6 +51,8 @@ A collection of native plugins for KDE's Kate editor:
 - Jupyter Notebook: edit and run .ipynb files
 - TeX & Markdown Preview: live Markdown preview with KaTeX math, and LaTeX
   to PDF preview with SyncTeX
+- Overleaf: clone Overleaf projects and sync them with co-authors through
+  Overleaf's Git integration
 
 %prep
 %autosetup -p1
@@ -75,6 +79,8 @@ cp -p texmdpreview/LICENSE texmdpreview-LICENSE
 %{_libdir}/qt6/plugins/kf6/ktexteditor/kateresmonplugin.so
 %{_libdir}/qt6/plugins/kf6/ktexteditor/katenotebookplugin.so
 %{_libdir}/qt6/plugins/kf6/ktexteditor/texmdpreview.so
+%{_libdir}/qt6/plugins/kf6/ktexteditor/kateoverleafplugin.so
+%{_datadir}/icons/hicolor/scalable/apps/kate-overleaf.svg
 %{_datadir}/texmdpreview/
 
 %changelog
